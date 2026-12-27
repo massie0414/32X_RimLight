@@ -9,5 +9,6 @@ constexpr int kLeftCenterX = 80, kRightCenterX = 240;
 uint16_t backgroundColor(int y);
 void clearBackground(int x, int y, int width, int height);
 
-void prepareModel(int mesh, uint16_t yaw, uint16_t pitch);  // 変換と並べ替え。フレームバッファーには触らない
+// 変換と並べ替え。フレームバッファーには触らない。time: 1/24 秒単位 (動くモデル用)
+void prepareModel(int mesh, uint16_t yaw, uint16_t pitch, uint32_t time);
 void drawModel(int buffer);                                 // buffer: 今描いている面 (0 か 1)

@@ -13,6 +13,7 @@ namespace {
 constexpr int kCameraDistance = 4;                // モデルの半径を 1 として
 constexpr int kFocal = 278;                       // 半径 1 の球が、画面で半径 72 ピクセルになる
 constexpr int kBuckets = 257;
+constexpr int kLiningBias = 16;  // 裏地をこれだけ奥の区分に入れ、折れ目で表地から突き抜けて見えるのを防ぐ
 
 struct ScreenVertex {
     int16_t x, y;  // 枠の中心からの位置 (1/16 ピクセル)
@@ -21,6 +22,7 @@ struct ScreenVertex {
 };
 ScreenVertex screen[kMaxVertices];
 const Mesh* mesh;
+const Vertex* vertices;  // 今のコマ
 int16_t matrix[3][3];  // Q14
 
 // 奥行きの区分ごとの、面の連結リスト。CPU ごとに分けておけば、書き込みがぶつからない
@@ -47,7 +49,7 @@ void transformVertices(int cpu) {
     const int half = mesh->vertexCount / 2;
     const int first = cpu ? half : 0, last = cpu ? mesh->vertexCount : half;
     for (int i = first; i < last; ++i) {
-        const Vertex& in = mesh->vertices[i];
+        const Vertex& in = vertices[i];
         ScreenVertex& out = screen[i];
         const auto rotate = [](const int16_t* m, int16_t x, int16_t y, int16_t z) {
             return (m[0] * x + m[1] * y + m[2] * z) >> 14;
@@ -92,6 +94,7 @@ void sortQuads(int cpu) {
         const ScreenVertex &a = screen[q[0]], &b = screen[q[1]], &c = screen[q[2]], &d = screen[q[3]];
         if ((c.x - a.x) * (d.y - b.y) - (c.y - a.y) * (d.x - b.x) <= 0) continue;  // 裏向き
         int bucket = (a.z + b.z + c.z + d.z + 4 * kNormalOne) >> 9;
+        if (i < mesh->liningCount) bucket += kLiningBias;
         if (bucket < 0) bucket = 0;
         if (bucket >= kBuckets) bucket = kBuckets - 1;
         nextQuad[i] = head[bucket];
@@ -100,13 +103,16 @@ void sortQuads(int cpu) {
 }
 
 // 面の左右の辺が各行を横切る場所 (Q16)
-struct EdgePoint { int32_t x, u, v; };
+struct EdgePoint { int32_t x, u, v, s, t; };  // s, t: テクスチャの位置
+struct Corner { const ScreenVertex* p; fx s, t; };
 EdgePoint edges[2][2][kScreenHeight];  // [CPU][左, 右][面の一番上からの行]
 
 inline int firstRow(int y) { return (y + 7) >> 4; }  // ピクセルの中心が y 以下 (下側) にある最初の行
 
 // a から b (下) への辺をたどる。top, bottom は描く行の範囲
-void walkEdge(EdgePoint* points, const ScreenVertex& a, const ScreenVertex& b, int top, int bottom) {
+template <bool textured>
+void walkEdge(EdgePoint* points, const Corner& from, const Corner& to, int top, int bottom) {
+    const ScreenVertex &a = *from.p, &b = *to.p;
     int row = firstRow(a.y), last = firstRow(b.y);
     if (row < top) row = top;
     if (last > bottom) last = bottom;
@@ -117,11 +123,24 @@ void walkEdge(EdgePoint* points, const ScreenVertex& a, const ScreenVertex& b, i
     const fx dv = mul((b.v - a.v) << 8, inverse);
     const fx skip = (row * 16 + 8 - a.y) << 12;
     fx x = (a.x << 12) + mul(dx, skip), u = (a.u << 8) + mul(du, skip), v = (a.v << 8) + mul(dv, skip);
+    fx ds = 0, dt = 0, s = 0, t = 0;
+    if constexpr (textured) {
+        ds = mul(to.s - from.s, inverse);
+        dt = mul(to.t - from.t, inverse);
+        s = from.s + mul(ds, skip);
+        t = from.t + mul(dt, skip);
+    }
     EdgePoint* p = points + (row - top);
     for (; row < last; ++row, ++p) {
         p->x = x;
         p->u = u;
         p->v = v;
+        if constexpr (textured) {
+            p->s = s;
+            p->t = t;
+            s += ds;
+            t += dt;
+        }
         x += dx;
         u += du;
         v += dv;
@@ -129,6 +148,7 @@ void walkEdge(EdgePoint* points, const ScreenVertex& a, const ScreenVertex& b, i
 }
 
 // 1 行ぶんを、左右の枠へ同時に塗る
+template <bool textured>
 inline void drawSpan(int y, const EdgePoint& l, const EdgePoint& r, Extent& extent) {
     const int left = (l.x + 0x7fff) >> 16;
     int count = ((r.x + 0x7fff) >> 16) - left;
@@ -136,13 +156,31 @@ inline void drawSpan(int y, const EdgePoint& l, const EdgePoint& r, Extent& exte
     if (left < extent.left) extent.left = static_cast<int16_t>(left);
     if (left + count > extent.right) extent.right = static_cast<int16_t>(left + count);
 
-    const fx du = mul(r.u - l.u, reciprocal.value[count]), dv = mul(r.v - l.v, reciprocal.value[count]);
+    const fx inverse = reciprocal.value[count];
+    const fx du = mul(r.u - l.u, inverse), dv = mul(r.v - l.v, inverse);
     // v を 7 ビットずらして u の整数部のすぐ上に置くと、1 回のシフトで表の番号になる
     uint32_t u = static_cast<uint32_t>(l.u + (du >> 1)), v = static_cast<uint32_t>(l.v + (dv >> 1)) << kTableBits;
     const uint32_t uStep = static_cast<uint32_t>(du), vStep = static_cast<uint32_t>(dv) << kTableBits;
     constexpr uint32_t kRowMask = (kTableSize - 1u) << (16 + kTableBits);
     volatile uint16_t* plain = backBuffer(kLeftCenterX + left, kViewCenterY + y);
     volatile uint16_t* rim = plain + (kRightCenterX - kLeftCenterX);
+    if constexpr (textured) {
+        const fx ds = mul(r.s - l.s, inverse), dt = mul(r.t - l.t, inverse);
+        fx s = l.s + (ds >> 1), t = l.t + (dt >> 1);
+        const uint8_t* const texels = mesh->texture->texels;
+        do {
+            // 光の番号とテクスチャの色番号を足すと、色の表の番号になる
+            const int light = lightTable[((v & kRowMask) | u) >> 16];
+            const int texel = texels[(t >> 16) * kTextureWidth + (s >> 16)];
+            *plain++ = texturedPlain[(light >> (kTexelBits + kRimLevelBits) << kTexelBits) + texel];
+            *rim++ = texturedTable[light + texel];
+            u += uStep;
+            v += vStep;
+            s += ds;
+            t += dt;
+        } while (--count);
+        return;
+    }
     do {
         const uint32_t i = ((v & kRowMask) | u) >> 16;
         *plain++ = plainTable[i];
@@ -152,30 +190,44 @@ inline void drawSpan(int y, const EdgePoint& l, const EdgePoint& r, Extent& exte
     } while (--count);
 }
 
-void drawQuad(int cpu, const Quad& quad, int bandTop, int bandBottom) {
-    const ScreenVertex* p[4];
+template <bool textured>
+void drawQuad(int cpu, int index, int bandTop, int bandBottom) {
+    const Quad& quad = mesh->quads[index];
+    Corner corner[4];
     int low = 0x7fff, high = -0x8000;
     for (int i = 0; i < 4; ++i) {
-        p[i] = &screen[quad.v[i]];
-        if (p[i]->y < low) low = p[i]->y;
-        if (p[i]->y > high) high = p[i]->y;
+        const ScreenVertex* const p = corner[i].p = &screen[quad.v[i]];
+        if (p->y < low) low = p->y;
+        if (p->y > high) high = p->y;
     }
     int top = firstRow(low), bottom = firstRow(high);
     if (top < bandTop) top = bandTop;
     if (bottom > bandBottom) bottom = bandBottom;
     if (top >= bottom) return;
 
+    if constexpr (textured) {
+        const TextureRect& r = mesh->texture->rects[index];
+        // 右端と下端は、隣の絵にはみ出さないようにわずかに縮める
+        const fx left = r.x << 16, right = left + (r.width << 16) - 256;
+        const fx upper = r.y << 16, lower = upper + (r.height << 16) - 256;
+        corner[0].s = corner[1].s = left;
+        corner[2].s = corner[3].s = right;
+        corner[0].t = corner[3].t = upper;
+        corner[1].t = corner[2].t = lower;
+    }
+
     // 時計回りなので、下へ向かう辺が右、上へ向かう辺が左になる
     for (int i = 0; i < 4; ++i) {
-        const ScreenVertex &a = *p[i], &b = *p[(i + 1) & 3];
-        if (a.y < b.y) walkEdge(edges[cpu][1], a, b, top, bottom);
-        else if (a.y > b.y) walkEdge(edges[cpu][0], b, a, top, bottom);
+        const Corner &a = corner[i], &b = corner[(i + 1) & 3];
+        if (a.p->y < b.p->y) walkEdge<textured>(edges[cpu][1], a, b, top, bottom);
+        else if (a.p->y > b.p->y) walkEdge<textured>(edges[cpu][0], b, a, top, bottom);
     }
     const EdgePoint *l = edges[cpu][0], *r = edges[cpu][1];
     Extent* extent = &extents[targetBuffer][kViewCenterY + top];
-    for (int y = top; y < bottom; ++y) drawSpan(y, *l++, *r++, *extent++);
+    for (int y = top; y < bottom; ++y) drawSpan<textured>(y, *l++, *r++, *extent++);
 }
 
+template <bool textured>
 void drawRows(int cpu) {
     const int top = cpu ? boundary : kViewTop, bottom = cpu ? kViewBottom : boundary;
     for (int y = top; y < bottom; ++y) {
@@ -189,7 +241,7 @@ void drawRows(int cpu) {
     for (int bucket = kBuckets - 1; bucket >= 0; --bucket)
         for (int list = 0; list < 2; ++list)
             for (int i = heads[list][bucket]; i >= 0; i = nextQuad[i])
-                drawQuad(cpu, mesh->quads[i], top - kViewCenterY, bottom - kViewCenterY);
+                drawQuad<textured>(cpu, i, top - kViewCenterY, bottom - kViewCenterY);
 }
 }  // namespace
 
@@ -203,8 +255,9 @@ void clearBackground(int x, int y, int width, int height) {
     }
 }
 
-void prepareModel(int index, uint16_t yaw, uint16_t pitch) {
-    mesh = &meshes[index];
+void prepareModel(int index, uint16_t yaw, uint16_t pitch, uint32_t time) {
+    mesh = meshes[index];
+    vertices = mesh->vertices + time % static_cast<uint32_t>(mesh->frameCount) * mesh->vertexCount;
     const int cy = cosine(yaw) >> 2, sy = sine(yaw) >> 2, cp = cosine(pitch) >> 2, sp = sine(pitch) >> 2;
     const int rows[3][3] = {{cy, 0, sy}, {sp * sy >> 14, cp, -(sp * cy >> 14)}, {-(cp * sy >> 14), sp, cp * cy >> 14}};
     for (int i = 0; i < 3; ++i)
@@ -216,7 +269,7 @@ void prepareModel(int index, uint16_t yaw, uint16_t pitch) {
 void drawModel(int buffer) {
     targetBuffer = buffer;
     // 早く終わった CPU の受け持ちを少しずつ広げ、負荷をそろえる
-    const bool slaveWasFaster = runOnBoth(drawRows);
+    const bool slaveWasFaster = runOnBoth(mesh->texture ? drawRows<true> : drawRows<false>);
     if (slaveWasFaster && boundary > kViewTop + 20) --boundary;
     if (!slaveWasFaster && boundary < kViewBottom - 20) ++boundary;
 }

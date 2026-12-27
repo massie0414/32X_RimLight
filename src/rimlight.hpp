@@ -23,8 +23,19 @@ struct RimSettings {
     uint32_t angle;    // 逆光の来る方向 (0: 右, 0x4000: 上)
 };
 
+// 単色のモデル用: 法線の座標 → 色
 extern ShadeTable plainTable;  // 環境光 + 拡散光だけ
 extern ShadeTable rimTable;    // それにリムライトを足したもの
 
+// テクスチャ付きのモデル用。物体の色がピクセルごとに違うので、表を 2 段にする
+//   1. 法線の座標 → 光の番号 (拡散光 8 段階 x リム 16 段階)
+//   2. 光の番号 + テクスチャの色番号 → 色
+// SDRAM を節約するため、単色用と同じ場所を使う (一度に描くモデルは 1 つ)
+constexpr int kTexelBits = 7, kRimLevelBits = 4, kLightLevelBits = 3;
+inline ShadeTable& lightTable = plainTable;     // 光の番号 << kTexelBits
+inline ShadeTable& texturedTable = rimTable;    // [拡散光][リム][テクスチャの色]
+extern uint16_t texturedPlain[1 << (kLightLevelBits + kTexelBits)];     // [拡散光][テクスチャの色] リムなし
+
 void initRimLight();
-void updateRimTable(const RimSettings& settings);  // 設定が変わったときだけ呼ぶ
+// モデルか設定が変わったときに呼ぶ。colors: テクスチャの 128 色 (単色なら nullptr)
+void updateRimTable(const RimSettings& settings, const uint16_t* colors);

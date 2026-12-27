@@ -130,15 +130,18 @@ struct PawnBuilder {
     }
 };
 
-constexpr auto knot = makeTube<72, 10>(true);
-constexpr auto torus = makeTube<32, 14>(false);
-constexpr PawnBuilder pawn;
+CARTRIDGE constexpr auto knot = makeTube<72, 10>(true);
+CARTRIDGE constexpr auto torus = makeTube<32, 14>(false);
+CARTRIDGE constexpr PawnBuilder pawn;
 
 template <class M>
 constexpr Mesh describe(const char* name, const M& m) {
     static_assert(sizeof(m.vertices) / sizeof(Vertex) <= kMaxVertices && sizeof(m.quads) / sizeof(Quad) <= kMaxQuads);
-    return {name, m.vertices, m.quads, m.vertexCount, m.quadCount};
+    return {name, m.vertices, m.quads, m.vertexCount, m.quadCount, 1, 0, nullptr};
 }
 }  // namespace
 
-constinit const Mesh meshes[kMeshCount] = {describe("KNOT", knot), describe("PAWN", pawn.m), describe("TORUS", torus)};
+constinit const Mesh knotMesh = describe("KNOT", knot), pawnMesh = describe("PAWN", pawn.m),
+                     torusMesh = describe("TORUS", torus);
+extern const Mesh heroMesh;  // hero_data.cpp
+constinit const Mesh* const meshes[kMeshCount] = {&heroMesh, &knotMesh, &pawnMesh, &torusMesh};

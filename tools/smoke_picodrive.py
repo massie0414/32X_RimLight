@@ -95,7 +95,7 @@ CORE.retro_load_game.restype = c.c_bool
 ROM = ROOT / 'build' / 'rimlight.32x'
 path = str(ROM).encode()
 rom = ROM.read_bytes()
-assert len(rom) == 0x40000
+assert len(rom) == 0x80000
 buffer = c.create_string_buffer(rom)
 game = Game(path, c.cast(buffer, c.c_void_p), len(rom), None)
 assert CORE.retro_load_game(c.byref(game)), 'ROM load failed'
@@ -123,7 +123,7 @@ def poke(offset, v):
 
 # app_state (src/main.cpp) の並び
 FRAMES, FPS, MESH, TIME, TYPE, ONLY, POWER, COLOR, ANGLE = range(0, 36, 4)
-MESHES = ('knot', 'pawn', 'torus')
+MESHES = ('hero', 'knot', 'pawn', 'torus')
 # libretro のボタン番号
 MD_A, MD_B, MD_C, START, UP, DOWN, LEFT, RIGHT = 1, 0, 8, 3, 4, 5, 6, 7
 
@@ -251,7 +251,7 @@ try:
         press(MD_C)
 
     print('compare with a ray traced torus:')
-    press(MD_C); press(MD_C)
+    for _ in range(3): press(MD_C)
     for power, button in ((2, None), (3, UP), (2, DOWN), (1, DOWN)):
         if button is not None:
             press(button)

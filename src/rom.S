@@ -12,7 +12,7 @@
     .ascii "GM 00000000-00"
     .word 0
     .ascii "J               "
-    .long 0,0x0003ffff,0x00ff0000,0x00ffffff
+    .long 0,0x0007ffff,0x00ff0000,0x00ffffff
     .space 12,32
     .space 12,32
     .space 40,32
@@ -65,4 +65,6 @@ pad_wait:
 sh_image:
     .incbin "build/sh2.bin"
 sh_image_end:
-    .org 0x40000
+    .org 0x40000 /* SH-2 address 0x02040000, see linker.ld */
+    .incbin "build/romdata.bin"
+    .org 0x80000

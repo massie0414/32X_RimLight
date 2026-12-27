@@ -37,7 +37,7 @@ void drawHud() {
     int y = kViewBottom + 2;
     drawText(backlight ? "BACKLIGHT" : "FULL EDGE", drawText("A:", 8, y, kLabel), y, kValue);
     drawText(app.rim.rimOnly ? "RIM ONLY" : "BASE+RIM", drawText("B:", 86, y, kLabel), y, kValue);
-    drawText(meshes[app.mesh].name, drawText("C:", 158, y, kLabel), y, kValue);
+    drawText(meshes[app.mesh]->name, drawText("C:", 158, y, kLabel), y, kValue);
     drawText(rimColorNames[app.rim.color], drawText("START:", 212, y, kLabel), y, rimColors[app.rim.color]);
     y += 10;
     drawNumber(app.rim.power, drawText("UP/DOWN:POWER ", 8, y, kLabel), y, kValue);
@@ -94,9 +94,14 @@ void initVideo() {
     reg16(kScreenShift) = 0;
 }
 
+void updateTable() {
+    const Texture* const texture = meshes[app.mesh]->texture;
+    updateRimTable(app.rim, texture ? texture->colors : nullptr);
+}
+
 // ---- 入力 ------------------------------------------------------------------
 
-// 戻り値: リムライトの設定が変わったか
+// 戻り値: 色の表を作り直す必要があるか
 bool handleInput(uint16_t held, uint16_t pressed, unsigned elapsed) {
     RimSettings& rim = app.rim;
     if (pressed & kC) app.mesh = (app.mesh + 1) % kMeshCount;
@@ -105,7 +110,7 @@ bool handleInput(uint16_t held, uint16_t pressed, unsigned elapsed) {
     if (pressed & kStart) rim.color = (rim.color + 1) % kRimColorCount;
     if ((pressed & kUp) && rim.power < kMaxPower) ++rim.power;
     if ((pressed & kDown) && rim.power > 1) --rim.power;
-    bool changed = pressed & (kA | kB | kStart | kUp | kDown);
+    bool changed = pressed & (kA | kB | kC | kStart | kUp | kDown);
     if (rim.type == kBacklight && (held & (kLeft | kRight))) {
         const uint32_t step = elapsed * 400;  // 押している間、1/60 秒に約 2.2 度。左で反時計回り
         rim.angle = (rim.angle + (held & kLeft ? step : 0u - step)) & 0xffff;
@@ -124,7 +129,7 @@ extern "C" int main() {
 
     app.rim = {kFullEdge, 0, 2, 0, 0x2000};
     initRimLight();
-    updateRimTable(app.rim);
+    updateTable();
 
     const unsigned refreshRate = (reg16(kBitmapMode) & 0x8000u) ? 60 : 50;
     uint16_t lastPad = readComm(kPad), lastTick = readComm(kVBlankCount), fpsTick = lastTick;
@@ -138,7 +143,7 @@ extern "C" int main() {
         const uint16_t pad = readComm(kPad), pressed = static_cast<uint16_t>(pad & ~lastPad);
         lastPad = pad;
         const bool rimChanged = handleInput(pad, pressed, elapsed);
-        if (rimChanged) updateRimTable(app.rim);
+        if (rimChanged) updateTable();
         if (rimChanged || pressed) hudBuffers = 2;
         app.time += elapsed;
 
@@ -155,7 +160,7 @@ extern "C" int main() {
         const uint16_t yaw = static_cast<uint16_t>(app.time * (10800 / refreshRate));
         const uint16_t swing = static_cast<uint16_t>(app.time * (6600 / refreshRate));
         const uint16_t pitch = static_cast<uint16_t>(-sine(swing) >> 4);  // ±22 度
-        prepareModel(static_cast<int>(app.mesh), yaw, pitch);
+        prepareModel(static_cast<int>(app.mesh), yaw, pitch, app.time * 24 / refreshRate);
         waitFlip();
         drawModel(shownBuffer ^ 1);
         if (hudBuffers) {
